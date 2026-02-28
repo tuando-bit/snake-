@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Snake AI</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+
+<style>
+  body{
+    margin:0;
+    overflow:hidden;
+    background:#111;
+  }
+  canvas{
+    display:block;
+  }
+</style>
+</head>
+
+<body>
+<script>
+
+// =========================
+// CONFIG
+// =========================
+let cols = 15;
+let rows = 20;
+
+let cell;
+let offsetX, offsetY;
+
+let snake = [];
+let food;
+
+let score = 0;
+let highScore = 0;
+let winCount = 0;
+
+let speed = 8;
+let direction = {x:1,y:0};
+let stepsSinceEat = 0;
+let loopCounter = 0;
+
+let tongueAnim = 0;
+let eatEffect = 0;
+let appleBounce = 0;
+let popParticles = [];
+
+let audioCtx;
+let soundEnabled = false;
+
+// =========================
+// SETUP
+// =========================
+function setup(){
+  createCanvas(window.innerWidth, window.innerHeight);
+  calculateScale();
+  frameRate(speed);
+  resetGame();
+}
+
+function windowResized(){
+  resizeCanvas(window.innerWidth, window.innerHeight);
+  calculateScale();
+}
+
+function calculateScale(){
+  let ratio = 3/4;
+  let targetWidth = min(window.innerWidth, window.innerHeight * ratio);
+  let targetHeight = targetWidth / ratio;
+
+  cell = targetWidth / cols;
+  offsetX = (window.innerWidth - targetWidth)/2;
+  offsetY = (window.innerHeight - targetHeight)/2;
+}
+
+function mousePressed(){
+  if(!soundEnabled){
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    soundEnabled = true;
+  }
+}
+
+// =========================
+// RESET
+// =========================
+function resetGame(){
+  snake = [{x:4,y:4}];
+  spawnFood();
+  score = 0;
+  speed = 8;
+  stepsSinceEat = 0;
+  loopCounter = 0;
+  frameRate(speed);
+}
+
+// =========================
+// MAIN LOOP
+// =========================
+function draw(){
+  background(230);
+
+  push();
+  translate(offsetX, offsetY);
+
+  drawBoard();
+  moveAI();
+  drawFood();
+  drawSnake();
+  drawPopParticles();
+  drawUI();
+
+  pop();
+}
+
+// =========================
+// BOARD
+// =========================
+function drawBoard(){
+  for(let x=0;x<cols;x++){
+    for(let y=0;y<rows;y++){
+      fill((x+y)%2? "#A2D149":"#AAD751");
+      noStroke();
+      rect(x*cell,y*cell,cell,cell);
+    }
+  }
+}
+
+// =========================
+// AI MOVE (A* PATHFINDING)
+// =========================
+function moveAI(){
+
+  let head = snake[snake.length-1];
+  let next = chooseNextMove(head);
+
+  if(!next){
+    handleDeath();
+    return;
+  }
+
+  direction = {x:next.x-head.x, y:next.y-head.y};
+  snake.push(next);
+
+  if(next.x==food.x && next.y==food.y){
+
+    score++;
+    stepsSinceEat = 0;
+    loopCounter = 0;
+    eatEffect = 6;
+    createPop(food.x, food.y);
+    playEatSound();
+
+    speed += 0.3;
+    frameRate(speed);
+
+    spawnFood();
+
+  } else {
+    snake.shift();
+    stepsSinceEat++;
+  }
+
+  if(checkDead()){
+    handleDeath();
+  }
+
+  tongueAnim += 0.3;
+  appleBounce += 0.2;
+  if(eatEffect>0) eatEffect--;
+}
+
+function chooseNextMove(head){
+  let maxStall = cols * rows;
+  let aggressive = stepsSinceEat > maxStall;
+
+  let safePath = astar(head, food, false);
+  let aggressivePath = astar(head, food, true);
+
+  // Bình thường ưu tiên đường đi an toàn tới mồi.
+  if(safePath && !aggressive) return safePath;
+
+  // Nếu bị kẹt lâu, cho phép đi vào ô đuôi hiện tại để phá vòng lặp bám đuôi.
+  if(aggressivePath){
+    loopCounter++;
+    if(loopCounter > maxStall * 2){
+      loopCounter = 0;
+      stepsSinceEat = 0;
+    }
+    return aggressivePath;
+  }
+
+  // Dự phòng: chọn bước hợp lệ gần mồi nhất.
+  let fallback = bestGreedyMove(head);
+  if(fallback) return fallback;
+
+  return null;
+}
+
+// =========================
+// A* ALGORITHM
+// =========================
+function astar(start, target, allowTailStep){
+
+  let open = [start];
+  let closed = [];
+  let cameFrom = {};
+
+  let gScore = {};
+  let fScore = {};
+
+  let key = p => p.x + "," + p.y;
+
+  gScore[key(start)] = 0;
+  fScore[key(start)] = heuristic(start, target);
+
+  while(open.length > 0){
+
+    open.sort((a,b)=>fScore[key(a)]-fScore[key(b)]);
+    let current = open.shift();
+
+    if(current.x==target.x && current.y==target.y){
+      while(cameFrom[key(current)] &&
+            !(cameFrom[key(current)].x==start.x &&
+              cameFrom[key(current)].y==start.y)){
+        current = cameFrom[key(current)];
+      }
+      return current;
+    }
+
+    closed.push(current);
+
+    let dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+
+    for(let d of dirs){
+
+      let neighbor = {x:current.x+d[0], y:current.y+d[1]};
+
+      if(neighbor.x<0||neighbor.y<0||
+         neighbor.x>=cols||neighbor.y>=rows)
+         continue;
+
+      if(isBlocked(neighbor, allowTailStep))
+         continue;
+
+      if(closed.some(s=>s.x==neighbor.x&&s.y==neighbor.y))
+         continue;
+
+      let tentative = gScore[key(current)] + 1;
+
+      if(!open.some(s=>s.x==neighbor.x&&s.y==neighbor.y)){
+        open.push(neighbor);
+      } else if(tentative >= (gScore[key(neighbor)]||999)){
+        continue;
+      }
+
+      cameFrom[key(neighbor)] = current;
+      gScore[key(neighbor)] = tentative;
+      fScore[key(neighbor)] =
+        tentative + heuristic(neighbor,target);
+    }
+  }
+
+  return null;
+}
+
+function isBlocked(pos, allowTailStep){
+  let tail = snake[0];
+  return snake.some((s, idx)=>{
+    if(allowTailStep && idx===0 && s.x===tail.x && s.y===tail.y){
+      return false;
+    }
+    return s.x===pos.x && s.y===pos.y;
+  });
+}
+
+function bestGreedyMove(head){
+  let dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+  let candidates = [];
+
+  for(let d of dirs){
+    let next = {x:head.x+d[0], y:head.y+d[1]};
+    if(next.x<0||next.y<0||next.x>=cols||next.y>=rows) continue;
+    if(isBlocked(next, true)) continue;
+    candidates.push(next);
+  }
+
+  if(candidates.length===0) return null;
+
+  candidates.sort((a,b)=>heuristic(a,food)-heuristic(b,food));
+  return candidates[0];
+}
+
+function heuristic(a,b){
+  return abs(a.x-b.x)+abs(a.y-b.y);
+}
+
+// =========================
+// DEATH
+// =========================
+function handleDeath(){
+  highScore = max(highScore, score);
+  resetGame();
+}
+
+function checkDead(){
+  let head=snake[snake.length-1];
+
+  if(head.x<0||head.y<0||
+     head.x>=cols||head.y>=rows)
+     return true;
+
+  return snake.slice(0,-1)
+    .some(s=>s.x==head.x&&s.y==head.y);
+}
+
+// =========================
+// SNAKE
+// =========================
+function drawSnake(){
+
+  stroke("#3F6FD8");
+  strokeWeight(cell*1.1*(1+eatEffect*0.05));
+  strokeCap(ROUND);
+  noFill();
+
+  beginShape();
+  for(let s of snake){
+    vertex(s.x*cell+cell/2,
+           s.y*cell+cell/2);
+  }
+  endShape();
+
+  drawHead();
+}
+
+function drawHead(){
+
+  let head=snake[snake.length-1];
+  let cx=head.x*cell+cell/2;
+  let cy=head.y*cell+cell/2;
+
+  fill("#3F6FD8");
+  noStroke();
+  circle(cx,cy,cell*1.1);
+
+  let ox=direction.x*6;
+  let oy=direction.y*6;
+
+  fill(255);
+  circle(cx-10,cy-10,14);
+  circle(cx+10,cy-10,14);
+
+  fill(0);
+  circle(cx-10+ox*0.3,cy-10+oy*0.3,6);
+  circle(cx+10+ox*0.3,cy-10+oy*0.3,6);
+
+  let tLen=10+sin(tongueAnim)*6;
+
+  stroke("#E53935");
+  strokeWeight(3);
+
+  let tx=cx+direction.x*(cell*0.4);
+  let ty=cy+direction.y*(cell*0.4);
+
+  line(tx,ty,
+       tx+direction.x*tLen,
+       ty+direction.y*tLen);
+}
+
+// =========================
+// FOOD
+// =========================
+function drawFood(){
+  let bounce=sin(appleBounce)*4;
+  fill("#E53935");
+  noStroke();
+  circle(food.x*cell+cell/2,
+         food.y*cell+cell/2-bounce,
+         cell*0.6);
+}
+
+function spawnFood(){
+  do{
+    food={
+      x:floor(random(cols)),
+      y:floor(random(rows))
+    };
+  }while(snake.some(s=>s.x==food.x&&s.y==food.y));
+}
+
+// =========================
+// POP
+// =========================
+function createPop(x,y){
+  for(let i=0;i<12;i++){
+    popParticles.push({
+      x:x*cell+cell/2,
+      y:y*cell+cell/2,
+      dx:random(-3,3),
+      dy:random(-3,3),
+      life:20
+    });
+  }
+}
+
+function drawPopParticles(){
+  for(let i=popParticles.length-1;i>=0;i--){
+    let p=popParticles[i];
+    fill("#E53935");
+    circle(p.x,p.y,6);
+    p.x+=p.dx;
+    p.y+=p.dy;
+    p.life--;
+    if(p.life<=0) popParticles.splice(i,1);
+  }
+}
+
+// =========================
+// SOUND
+// =========================
+function playEatSound(){
+  if(!soundEnabled) return;
+  let osc = audioCtx.createOscillator();
+  let gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.frequency.value = 700;
+  osc.type = "triangle";
+  gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime+0.15);
+  osc.start();
+  osc.stop(audioCtx.currentTime+0.15);
+}
+
+// =========================
+// UI
+// =========================
+function drawUI(){
+
+  fill(0);
+  textSize(cell*0.6);
+
+  text("🍎 "+score,5,cell*0.8);
+
+  textAlign(RIGHT);
+  text("🏆 "+highScore,
+       cols*cell-5,cell*0.8);
+
+  textAlign(CENTER);
+  text("WIN: "+winCount,
+       cols*cell/2,rows*cell-10);
+}
+
+</script>
+</body>
+</html>
